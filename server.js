@@ -109,14 +109,14 @@ function parseJsonSafe(raw, label) {
 
 const server = new McpServer({
   name: "roblox-studio-mcp",
-  version: "2.0.0"
+  version: "2.1.0"
 });
 
 // ==================== 1. SCRIPTS & INSPECTION ====================
 
 server.tool(
   "upsert_script",
-  "Create or update a Script, LocalScript, or ModuleScript at the specified parent path (e.g., game.ServerScriptService).",
+  "Create or overwrite a Script, LocalScript, or ModuleScript at the specified parent path (e.g., game.ServerScriptService).",
   {
     parent_path: z.string(),
     name: z.string(),
@@ -131,6 +131,24 @@ server.tool(
       scriptType: script_type,
       source,
       runContext: run_context
+    })
+);
+
+server.tool(
+  "patch_script",
+  "Replace an exact code snippet inside an existing Script, LocalScript, or ModuleScript without rewriting the entire file.",
+  {
+    path: z.string(),
+    find_code: z.string(),
+    replace_code: z.string(),
+    replace_all: z.boolean().default(false)
+  },
+  async ({ path, find_code, replace_code, replace_all }) =>
+    sendToStudio("patch_script", {
+      path,
+      findCode: find_code,
+      replaceCode: replace_code,
+      replaceAll: replace_all
     })
 );
 
@@ -191,6 +209,26 @@ server.tool(
 );
 
 server.tool(
+  "manage_instance",
+  "Create a Folder/Instance, clone, move (reparent), rename, or destroy an existing instance in the explorer.",
+  {
+    operation: z.enum(["create", "clone", "move", "rename", "destroy"]),
+    path: z.string(),
+    new_parent_path: z.string().optional(),
+    new_name: z.string().optional(),
+    class_name: z.string().default("Folder")
+  },
+  async ({ operation, path, new_parent_path, new_name, class_name }) =>
+    sendToStudio("manage_instance", {
+      operation,
+      path,
+      newParentPath: new_parent_path,
+      newName: new_name,
+      className: class_name
+    })
+);
+
+server.tool(
   "modify_properties",
   "Modify properties, attributes, and CollectionService tags of an existing instance. Supports Color3 [r,g,b], Vector3 [x,y,z], UDim2 [sx,ox,sy,oy], and Enum strings.",
   {
@@ -215,7 +253,26 @@ server.tool(
   }
 );
 
-// ==================== 2. 3D BUILDING, TERRAIN & LIGHTING ====================
+server.tool(
+  "create_networking",
+  "Create one or more RemoteEvent, RemoteFunction, BindableEvent, or BindableFunction instances in ReplicatedStorage (or any parent path).",
+  {
+    parent_path: z.string().default("game.ReplicatedStorage"),
+    folder_name: z.string().optional(),
+    events: z.array(z.object({
+      name: z.string(),
+      class_name: z.enum(["RemoteEvent", "RemoteFunction", "BindableEvent", "BindableFunction"]).default("RemoteEvent")
+    }))
+  },
+  async ({ parent_path, folder_name, events }) =>
+    sendToStudio("create_networking", {
+      parentPath: parent_path,
+      folderName: folder_name,
+      events
+    })
+);
+
+// ==================== 2. 3D BUILDING, CSG, MESH FUSION & TERRAIN ====================
 
 server.tool(
   "build_detailed_model",
@@ -238,7 +295,7 @@ server.tool(
 
 server.tool(
   "csg_operation",
-  "Perform solid modeling Union or Subtract operations between existing BaseParts in the workspace.",
+  "Perform solid modeling Union or Subtract operations between specific BaseParts in the workspace.",
   {
     operation: z.enum(["Union", "Subtract"]),
     main_part_path: z.string(),
@@ -252,6 +309,28 @@ server.tool(
       mainPartPath: main_part_path,
       otherPartPaths: other_part_paths,
       name: result_name,
+      destroyOriginals: destroy_originals
+    })
+);
+
+server.tool(
+  "merge_parts_to_mesh",
+  "Merge an entire Model, Folder, or list of BaseParts into a single unified solid mesh/PartOperation while preserving individual part colors and materials.",
+  {
+    target_path: z.string().optional(),
+    part_paths: z.array(z.string()).optional(),
+    result_name: z.string().default("MergedMesh"),
+    parent_path: z.string().optional(),
+    preserve_colors: z.boolean().default(true),
+    destroy_originals: z.boolean().default(true)
+  },
+  async ({ target_path, part_paths, result_name, parent_path, preserve_colors, destroy_originals }) =>
+    sendToStudio("merge_parts_to_mesh", {
+      targetPath: target_path,
+      partPaths: part_paths,
+      resultName: result_name,
+      parentPath: parent_path,
+      preserveColors: preserve_colors,
       destroyOriginals: destroy_originals
     })
 );
@@ -332,6 +411,168 @@ server.tool(
     })
 );
 
+// ==================== 3. PHYSICS, RIGS & GAMEPLAY ====================
+
+server.tool(
+  "weld_model",
+  "Automatically weld all BaseParts inside a Model together using WeldConstraints so it can be unanchored safely.",
+  {
+    model_path: z.string(),
+    unanchor_parts: z.boolean().default(false)
+  },
+  async ({ model_path, unanchor_parts }) =>
+    sendToStudio("weld_model", {
+      modelPath: model_path,
+      unanchorParts: unanchor_parts
+    })
+);
+
+server.tool(
+  "create_constraint",
+  "Create a physics constraint (WeldConstraint, HingeConstraint, PrismaticConstraint, SpringConstraint, RopeConstraint, AlignPosition, AlignOrientation) between two BaseParts with automatic Attachments.",
+  {
+    constraint_type: z.enum([
+      "WeldConstraint",
+      "HingeConstraint",
+      "PrismaticConstraint",
+      "SpringConstraint",
+      "RopeConstraint",
+      "AlignPosition",
+      "AlignOrientation"
+    ]),
+    part0_path: z.string(),
+    part1_path: z.string(),
+    name: z.string().optional(),
+    attachment0_offset: z.array(z.number()).default([0, 0, 0]),
+    attachment1_offset: z.array(z.number()).default([0, 0, 0]),
+    properties_json: z.string().default("{}")
+  },
+  async ({ constraint_type, part0_path, part1_path, name, attachment0_offset, attachment1_offset, properties_json }) => {
+    const parsed = parseJsonSafe(properties_json, "properties_json");
+    if (!parsed.ok) return parsed.error;
+    return sendToStudio("create_constraint", {
+      constraintType: constraint_type,
+      part0Path: part0_path,
+      part1Path: part1_path,
+      name,
+      attachment0Offset: attachment0_offset,
+      attachment1Offset: attachment1_offset,
+      properties: parsed.data
+    });
+  }
+);
+
+server.tool(
+  "set_collision_groups",
+  "Register PhysicsService collision groups, configure whether two groups collide, and optionally assign parts/models to a group.",
+  {
+    group_name: z.string(),
+    collide_with_group: z.string().optional(),
+    can_collide: z.boolean().default(false),
+    assign_target_path: z.string().optional()
+  },
+  async ({ group_name, collide_with_group, can_collide, assign_target_path }) =>
+    sendToStudio("set_collision_groups", {
+      groupName: group_name,
+      collideWithGroup: collide_with_group,
+      canCollide: can_collide,
+      assignTargetPath: assign_target_path
+    })
+);
+
+server.tool(
+  "spawn_rig",
+  "Spawn a standard R15 or R6 humanoid rig (or load a Roblox UserId avatar) in the workspace for NPCs, enemies, or testing.",
+  {
+    rig_type: z.enum(["R15", "R6"]).default("R15"),
+    name: z.string().default("DummyRig"),
+    position: z.array(z.number()).default([0, 5, 0]),
+    user_id: z.number().optional(),
+    parent_path: z.string().default("game.Workspace")
+  },
+  async ({ rig_type, name, position, user_id, parent_path }) =>
+    sendToStudio("spawn_rig", {
+      rigType: rig_type,
+      name,
+      position,
+      userId: user_id,
+      parentPath: parent_path
+    })
+);
+
+server.tool(
+  "manage_animations",
+  "Create an Animation instance with an AnimationId inside a target parent, or generate a ready-to-use TweenService motion script for a part/model.",
+  {
+    mode: z.enum(["animation_asset", "tween_script"]),
+    parent_path: z.string(),
+    name: z.string().default("CustomAnimation"),
+    animation_id: z.string().optional(),
+    target_path: z.string().optional(),
+    goal_properties_json: z.string().default("{}"),
+    duration: z.number().default(1.5),
+    loop: z.boolean().default(true),
+    reverses: z.boolean().default(true)
+  },
+  async ({ mode, parent_path, name, animation_id, target_path, goal_properties_json, duration, loop, reverses }) => {
+    const parsed = parseJsonSafe(goal_properties_json, "goal_properties_json");
+    if (!parsed.ok) return parsed.error;
+    return sendToStudio("manage_animations", {
+      mode,
+      parentPath: parent_path,
+      name,
+      animationId: animation_id,
+      targetPath: target_path,
+      goalProperties: parsed.data,
+      duration,
+      loop,
+      reverses
+    });
+  }
+);
+
+server.tool(
+  "create_tool",
+  "Create a usable Roblox Tool with a Handle (and optional extra parts or activation script) inside StarterPack, ReplicatedStorage, or Workspace.",
+  {
+    name: z.string(),
+    parent_path: z.string().default("game.StarterPack"),
+    handle_size: z.array(z.number()).default([1, 1, 3]),
+    handle_color: z.array(z.number()).default([200, 200, 200]),
+    handle_material: z.string().default("SmoothPlastic"),
+    grip_position: z.array(z.number()).default([0, 0, 0]),
+    tool_tip: z.string().optional(),
+    activation_code: z.string().optional()
+  },
+  async ({ name, parent_path, handle_size, handle_color, handle_material, grip_position, tool_tip, activation_code }) =>
+    sendToStudio("create_tool", {
+      name,
+      parentPath: parent_path,
+      handleSize: handle_size,
+      handleColor: handle_color,
+      handleMaterial: handle_material,
+      gripPosition: grip_position,
+      toolTip: tool_tip,
+      activationCode: activation_code
+    })
+);
+
+server.tool(
+  "setup_teams_and_spawns",
+  "Create Teams in game.Teams and optionally create matching SpawnLocations in Workspace.",
+  {
+    teams: z.array(z.object({
+      name: z.string(),
+      brick_color: z.string(),
+      auto_assignable: z.boolean().default(true),
+      spawn_position: z.array(z.number()).optional()
+    }))
+  },
+  async ({ teams }) => sendToStudio("setup_teams_and_spawns", { teams })
+);
+
+// ==================== 4. ATMOSPHERE, AUDIO, UI & STUDIO CONTROL ====================
+
 server.tool(
   "set_skybox",
   "Replace the Sky instance in Lighting with the 6 skybox textures (numeric AssetId or rbxassetid://...).",
@@ -390,7 +631,27 @@ server.tool(
   }
 );
 
-// ==================== 3. UI, EFFECTS, CAMERA & RAW LUAU ====================
+server.tool(
+  "configure_soundscape",
+  "Create a SoundGroup in SoundService with optional Reverb/Echo effects and an ambient background Sound.",
+  {
+    group_name: z.string().default("AmbientGroup"),
+    volume: z.number().default(0.5),
+    reverb_preset: z.string().optional(),
+    ambient_sound_id: z.string().optional(),
+    ambient_sound_name: z.string().default("BackgroundMusic"),
+    looped: z.boolean().default(true)
+  },
+  async ({ group_name, volume, reverb_preset, ambient_sound_id, ambient_sound_name, looped }) =>
+    sendToStudio("configure_soundscape", {
+      groupName: group_name,
+      volume,
+      reverbPreset: reverb_preset,
+      ambientSoundId: ambient_sound_id,
+      ambientSoundName: ambient_sound_name,
+      looped
+    })
+);
 
 server.tool(
   "build_ui",
@@ -447,6 +708,22 @@ server.tool(
   },
   async ({ target_path, distance }) =>
     sendToStudio("focus_camera", { targetPath: target_path, distance })
+);
+
+server.tool(
+  "control_playtest",
+  "Start or stop a Studio playtest session programmatically (Play Solo, Run Server, or Stop).",
+  {
+    action: z.enum(["play", "run", "stop"])
+  },
+  async ({ action }) => sendToStudio("control_playtest", { mode: action })
+);
+
+server.tool(
+  "place_stats",
+  "Return performance and hierarchy metrics for the current place (total BaseParts, Models, Scripts, Lights, and Constraints).",
+  {},
+  async () => sendToStudio("place_stats", {})
 );
 
 server.tool(
